@@ -1,4 +1,3 @@
-
 @extends('layouts.app')
 
 @section('title', 'Nilai Akademik - StudentTrack')
