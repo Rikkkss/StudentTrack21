@@ -660,7 +660,7 @@ class NilaiController extends Controller
 
     /*
     |--------------------------------------------------------------------------
-    | MEMBUAT DOKUMEN PDF
+    | MEMBUAT DOKUMEN PDF (KOMPRESI ZLIB DIMATIKAN UNTUK WASMER EDGE)
     |--------------------------------------------------------------------------
     */
 
@@ -678,6 +678,7 @@ class NilaiController extends Controller
         }
 
         $pdf = new \FPDF('L', 'mm', 'A4');
+        $pdf->SetCompression(false);
 
         $pdf->SetMargins(10, 10, 10);
         $pdf->SetAutoPageBreak(true, 12);
