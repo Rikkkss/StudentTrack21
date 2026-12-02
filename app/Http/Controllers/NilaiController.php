@@ -3,1494 +3,1025 @@
 namespace App\Http\Controllers;
 
 use App\Models\Nilai;
-
 use App\Models\MataKuliah;
-
+use App\Models\User;
 use Illuminate\Http\Request;
-
+use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Validator;
-
 use PhpOffice\PhpSpreadsheet\IOFactory;
 
-use PhpOffice\PhpSpreadsheet\Spreadsheet;
-
-use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
-
-use FPDF;
-
 class NilaiController extends Controller
-
 {
-
     /*
-
     |--------------------------------------------------------------------------
-
-    | HALAMAN NILAI AKADEMIK
-
+    | MENAMPILKAN DATA NILAI
     |--------------------------------------------------------------------------
-
     */
 
     public function index(Request $request)
-
     {
+        $user = auth()->user();
 
         $sort = $request->get('sort', 'created_at');
-
         $direction = $request->get('direction', 'desc');
 
         $allowedSorts = [
-
             'created_at',
-
             'nilai',
-
             'jenis_penilaian',
-
             'mata_kuliah',
-
         ];
 
-        if (!in_array($sort, $allowedSorts)) {
-
+        if (!in_array($sort, $allowedSorts, true)) {
             $sort = 'created_at';
-
         }
 
-        if (!in_array($direction, ['asc', 'desc'])) {
-
+        if (!in_array($direction, ['asc', 'desc'], true)) {
             $direction = 'desc';
-
         }
 
-        $query = Nilai::with('mataKuliah');
+        $query = Nilai::with(['mataKuliah', 'user']);
+
+        // Mahasiswa hanya melihat nilai miliknya.
+        if (!$user->isAdmin()) {
+            $query->where('user_id', $user->id);
+        }
 
         if ($sort === 'mata_kuliah') {
-
             $query->orderBy(
-
                 MataKuliah::select('nama')
-
                     ->whereColumn(
-
                         'mata_kuliah.id',
-
                         'nilais.mata_kuliah_id'
-
                     ),
-
                 $direction
-
             );
-
         } else {
-
             $query->orderBy($sort, $direction);
-
         }
 
         $nilai = $query->paginate(10)->withQueryString();
 
-        $rataRata = Nilai::avg('nilai');
+        $statistik = Nilai::query();
 
-        $totalMataKuliah = Nilai::distinct('mata_kuliah_id')
+        if (!$user->isAdmin()) {
+            $statistik->where('user_id', $user->id);
+        }
 
+        $rataRata = (clone $statistik)->avg('nilai');
+
+        $totalMataKuliah = (clone $statistik)
+            ->distinct()
             ->count('mata_kuliah_id');
 
-        $daftarSemester = MataKuliah::select('semester')
-
-            ->distinct()
-
-            ->orderBy('semester')
-
-            ->pluck('semester');
-
         return view('nilai.index', compact(
-
             'nilai',
-
             'rataRata',
-
             'totalMataKuliah',
-
             'sort',
-
-            'direction',
-
-            'daftarSemester'
-
+            'direction'
         ));
-
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | CRUD NILAI
-
+    | FORM TAMBAH NILAI
     |--------------------------------------------------------------------------
-
     */
 
     public function create()
-
     {
+        $user = auth()->user();
 
-        $mataKuliah = MataKuliah::orderBy('nama')->get();
+        $query = MataKuliah::query();
+
+        if (!$user->isAdmin()) {
+            $query->where('user_id', $user->id);
+        }
+
+        $mataKuliah = $query->orderBy('nama')->get();
 
         return view('nilai.create', compact('mataKuliah'));
-
     }
 
-    public function store(Request $request)
+    /*
+    |--------------------------------------------------------------------------
+    | MENYIMPAN NILAI
+    |--------------------------------------------------------------------------
+    */
 
+    public function store(Request $request)
     {
+        $user = auth()->user();
+
+        $aturanMataKuliah = Rule::exists('mata_kuliah', 'id');
+
+        if (!$user->isAdmin()) {
+            $aturanMataKuliah->where('user_id', $user->id);
+        }
 
         $data = $request->validate([
-
-            'mata_kuliah_id' => 'required|exists:mata_kuliah,id',
-
+            'mata_kuliah_id' => [
+                'required',
+                $aturanMataKuliah,
+            ],
             'jenis_penilaian' => 'required|string|max:100',
-
             'nilai' => 'required|numeric|min:0|max:100',
-
             'keterangan' => 'nullable|string',
-
         ]);
 
+        $mataKuliah = MataKuliah::findOrFail(
+            $data['mata_kuliah_id']
+        );
+
+        // Nilai mengikuti pemilik mata kuliah.
+        $data['user_id'] = $mataKuliah->user_id;
         $data['keterangan'] = $data['keterangan'] ?: null;
 
         if ($this->isDuplicate($data)) {
-
-            return back()->withInput()->withErrors([
-
-                'nilai' => 'Catatan nilai dengan data yang sama sudah tersedia.',
-
-            ]);
-
+            return back()
+                ->withInput()
+                ->withErrors([
+                    'nilai' => 'Catatan nilai dengan data yang sama sudah tersedia.',
+                ]);
         }
 
         Nilai::create($data);
 
-        return redirect()->route('nilai.index')
-
+        return redirect()
+            ->route('nilai.index')
             ->with('success', 'Nilai berhasil ditambahkan.');
-
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | FORM EDIT NILAI
+    |--------------------------------------------------------------------------
+    */
 
     public function edit(Nilai $nilai)
-
     {
+        $this->checkOwnership($nilai);
 
-        $mataKuliah = MataKuliah::orderBy('nama')->get();
+        $user = auth()->user();
 
-        return view('nilai.edit', compact('nilai', 'mataKuliah'));
+        $query = MataKuliah::query();
 
+        if (!$user->isAdmin()) {
+            $query->where('user_id', $user->id);
+        }
+
+        $mataKuliah = $query->orderBy('nama')->get();
+
+        return view('nilai.edit', compact(
+            'nilai',
+            'mataKuliah'
+        ));
     }
 
-    public function update(Request $request, Nilai $nilai)
+    /*
+    |--------------------------------------------------------------------------
+    | MEMPERBARUI NILAI
+    |--------------------------------------------------------------------------
+    */
 
+    public function update(Request $request, Nilai $nilai)
     {
+        $this->checkOwnership($nilai);
+
+        $user = auth()->user();
+
+        $aturanMataKuliah = Rule::exists('mata_kuliah', 'id');
+
+        if (!$user->isAdmin()) {
+            $aturanMataKuliah->where('user_id', $user->id);
+        }
 
         $data = $request->validate([
-
-            'mata_kuliah_id' => 'required|exists:mata_kuliah,id',
-
+            'mata_kuliah_id' => [
+                'required',
+                $aturanMataKuliah,
+            ],
             'jenis_penilaian' => 'required|string|max:100',
-
             'nilai' => 'required|numeric|min:0|max:100',
-
             'keterangan' => 'nullable|string',
-
         ]);
 
+        $mataKuliah = MataKuliah::findOrFail(
+            $data['mata_kuliah_id']
+        );
+
+        // Pemilik nilai mengikuti pemilik mata kuliah.
+        $data['user_id'] = $mataKuliah->user_id;
         $data['keterangan'] = $data['keterangan'] ?: null;
 
         if ($this->isDuplicate($data, $nilai->id)) {
-
-            return back()->withInput()->withErrors([
-
-                'nilai' => 'Catatan nilai dengan data yang sama sudah tersedia.',
-
-            ]);
-
+            return back()
+                ->withInput()
+                ->withErrors([
+                    'nilai' => 'Catatan nilai dengan data yang sama sudah tersedia.',
+                ]);
         }
 
         $nilai->update($data);
 
-        return redirect()->route('nilai.index')
-
+        return redirect()
+            ->route('nilai.index')
             ->with('success', 'Nilai berhasil diperbarui.');
-
     }
 
-    public function destroy(Nilai $nilai)
+    /*
+    |--------------------------------------------------------------------------
+    | MENGHAPUS NILAI
+    |--------------------------------------------------------------------------
+    */
 
+    public function destroy(Nilai $nilai)
     {
+        $this->checkOwnership($nilai);
 
         $nilai->delete();
 
-        return redirect()->route('nilai.index')
-
+        return redirect()
+            ->route('nilai.index')
             ->with('success', 'Nilai berhasil dihapus.');
-
     }
 
-    private function isDuplicate(array $data, ?int $exceptId = null): bool
+    /*
+    |--------------------------------------------------------------------------
+    | MEMERIKSA DUPLIKASI NILAI
+    |--------------------------------------------------------------------------
+    */
 
-    {
-
-        $query = Nilai::where('mata_kuliah_id', $data['mata_kuliah_id'])
-
+    private function isDuplicate(
+        array $data,
+        ?int $exceptId = null
+    ): bool {
+        $query = Nilai::where('user_id', $data['user_id'])
+            ->where('mata_kuliah_id', $data['mata_kuliah_id'])
             ->where('jenis_penilaian', $data['jenis_penilaian'])
-
             ->where('nilai', $data['nilai']);
 
         if ($data['keterangan'] === null) {
-
             $query->whereNull('keterangan');
-
         } else {
-
             $query->where('keterangan', $data['keterangan']);
-
         }
 
         if ($exceptId !== null) {
-
             $query->where('id', '!=', $exceptId);
-
         }
 
         return $query->exists();
-
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | EXPORT EXCEL
-
+    | MEMERIKSA KEPEMILIKAN DATA
     |--------------------------------------------------------------------------
+    */
 
+    private function checkOwnership(Nilai $nilai): void
+    {
+        $user = auth()->user();
+
+        if (!$user->isAdmin() && $nilai->user_id != $user->id) {
+            abort(404, 'Data nilai tidak ditemukan.');
+        }
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | EXPORT CSV (TANPA OB_START / CONTENT-LENGTH MANUAL UNTUK WASMER EDGE)
+    |--------------------------------------------------------------------------
     */
 
     public function export()
-
     {
+        $user = auth()->user();
 
-        $data = Nilai::with('mataKuliah')
+        $query = Nilai::with(['mataKuliah', 'user']);
 
-            ->orderBy('created_at', 'desc')
+        if (!$user->isAdmin()) {
+            $query->where('user_id', $user->id);
+        }
 
-            ->get();
+        $data = $query->orderBy('created_at', 'desc')->get();
 
-        $spreadsheet = new Spreadsheet();
+        $filename = 'StudentTrack_Nilai_' .
+            now()->format('Ymd_His') . '.csv';
 
-        $sheet = $spreadsheet->getActiveSheet();
+        $lines = [];
 
-        $sheet->setTitle('Data Nilai');
+        $headers = [
+            'Kode MK',
+            'Mata Kuliah',
+            'Jenis Penilaian',
+            'Nilai',
+            'Keterangan',
+        ];
 
-        $sheet->fromArray([
+        if ($user->isAdmin()) {
+            $headers[] = 'Nama Mahasiswa';
+        }
 
-            ['Kode MK', 'Mata Kuliah', 'Jenis Penilaian', 'Nilai', 'Keterangan']
-
-        ], null, 'A1');
-
-        $row = 2;
+        $lines[] = implode(',', array_map(
+            fn ($v) => '"' . str_replace('"', '""', (string) $v) . '"',
+            $headers
+        ));
 
         foreach ($data as $item) {
-
-            $sheet->fromArray([[
-
+            $baris = [
                 $item->mataKuliah->kode ?? '-',
-
                 $item->mataKuliah->nama ?? '-',
-
                 $item->jenis_penilaian,
-
                 (float) $item->nilai,
+                $item->keterangan ?? '',
+            ];
 
-                $item->keterangan,
+            if ($user->isAdmin()) {
+                $baris[] = $item->user->name ?? 'Tidak diketahui';
+            }
 
-            ]], null, 'A' . $row);
-
-            $row++;
-
+            $lines[] = implode(',', array_map(
+                fn ($v) => '"' . str_replace('"', '""', (string) $v) . '"',
+                $baris
+            ));
         }
 
-        $sheet->getStyle('A1:E1')->getFont()->setBold(true);
+        $csvContent = "\xEF\xBB\xBF" . implode("\r\n", $lines);
 
-        foreach (range('A', 'E') as $column) {
-
-            $sheet->getColumnDimension($column)->setAutoSize(true);
-
-        }
-
-        $info = $spreadsheet->createSheet();
-
-        $info->setTitle('Informasi Export');
-
-        $info->setCellValue('A1', 'Waktu Export');
-
-        $info->setCellValue('B1', now()->format('d-m-Y H:i:s'));
-
-        $info->setCellValue('A2', 'Total Data');
-
-        $info->setCellValue('B2', $data->count());
-
-        $filename = 'StudentTrack_Nilai_' . now()->format('Ymd_His') . '.xlsx';
-        $filename = preg_replace('/[\\\\\/:*?"<>|]+/', '_', basename($filename));
-
-        $writer = new Xlsx($spreadsheet);
-
-        return response()->streamDownload(function () use ($writer) {
-
-            $writer->save('php://output');
-
-        }, $filename, [
-
-            'Content-Type' =>
-
-                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-
-        ]);
-
+        return response($csvContent, 200)
+            ->header('Content-Type', 'text/csv; charset=UTF-8')
+            ->header('Content-Disposition', 'attachment; filename="' . $filename . '"');
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | IMPORT EXCEL
-
+    | IMPORT EXCEL / CSV
     |--------------------------------------------------------------------------
-
     */
 
     public function import(Request $request)
-
     {
-
         $request->validate([
-
             'file' => 'required|file|mimes:xlsx,xls,csv|max:5120',
-
         ]);
 
+        $user = auth()->user();
+
         try {
-
             $spreadsheet = IOFactory::load(
-
                 $request->file('file')->getRealPath()
-
             );
 
             $sheet = $spreadsheet->getSheetByName('Data Nilai')
-
                 ?? $spreadsheet->getActiveSheet();
 
             $rows = $sheet->toArray();
 
             $berhasil = 0;
-
             $duplikat = 0;
-
             $gagal = 0;
 
             foreach (array_slice($rows, 1) as $row) {
-
                 $kode = trim((string) ($row[0] ?? ''));
-
                 $jenis = trim((string) ($row[2] ?? ''));
-
                 $nilai = $row[3] ?? null;
-
                 $keterangan = trim((string) ($row[4] ?? ''));
 
                 if ($kode === '' && $jenis === '' && $nilai === null) {
-
                     continue;
-
                 }
 
-                $mataKuliah = MataKuliah::where('kode', $kode)->first();
+                $queryMataKuliah = MataKuliah::where('kode', $kode);
+
+                // Mahasiswa hanya boleh mengimpor ke mata kuliah sendiri.
+                if (!$user->isAdmin()) {
+                    $queryMataKuliah->where('user_id', $user->id);
+                }
+
+                $mataKuliah = $queryMataKuliah->first();
 
                 $validator = Validator::make([
-
                     'jenis_penilaian' => $jenis,
-
                     'nilai' => $nilai,
-
                 ], [
-
                     'jenis_penilaian' => 'required|string|max:100',
-
                     'nilai' => 'required|numeric|min:0|max:100',
-
                 ]);
 
                 if (!$mataKuliah || $validator->fails()) {
-
                     $gagal++;
-
                     continue;
-
                 }
 
                 $data = [
-
+                    'user_id' => $mataKuliah->user_id,
                     'mata_kuliah_id' => $mataKuliah->id,
-
                     'jenis_penilaian' => $jenis,
-
                     'nilai' => $nilai,
-
-                    'keterangan' => $keterangan !== '' ? $keterangan : null,
-
+                    'keterangan' => $keterangan !== ''
+                        ? $keterangan
+                        : null,
                 ];
 
                 if ($this->isDuplicate($data)) {
-
                     $duplikat++;
-
                     continue;
-
                 }
 
                 Nilai::create($data);
-
                 $berhasil++;
-
             }
 
-            return redirect()->route('nilai.index')->with(
-
-                'success',
-
-                "Import selesai. Berhasil: {$berhasil}, duplikat: {$duplikat}, tidak valid: {$gagal}."
-
-            );
+            return redirect()
+                ->route('nilai.index')
+                ->with(
+                    'success',
+                    "Import selesai. Berhasil: {$berhasil}, duplikat: {$duplikat}, tidak valid: {$gagal}."
+                );
 
         } catch (\Throwable $e) {
+            report($e);
 
             return back()->withErrors([
+                'file' => 'File gagal dibaca. Periksa format dan isi file Excel.',
+            ]);
+        }
+    }
 
-                'file' => 'File gagal dibaca: ' . $e->getMessage(),
+    /*
+    |--------------------------------------------------------------------------
+    | MEMILIH MAHASISWA UNTUK LAPORAN
+    |--------------------------------------------------------------------------
+    */
 
+    private function getReportUser(Request $request): User
+    {
+        $user = auth()->user();
+
+        // Admin wajib memilih mahasiswa untuk laporan individual.
+        if ($user->isAdmin()) {
+            $request->validate([
+                'user_id' => [
+                    'required',
+                    'integer',
+                    Rule::exists('users', 'id')
+                        ->where('role', 'mahasiswa'),
+                ],
             ]);
 
+            return User::where('role', 'mahasiswa')
+                ->findOrFail($request->user_id);
         }
 
+        // Mahasiswa hanya dapat mencetak laporan sendiri.
+        return $user;
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | NORMALISASI KOMPONEN PENILAIAN
-
+    | MENGAMBIL DATA AKADEMIK UNTUK PDF
     |--------------------------------------------------------------------------
-
     */
 
-    private function normalisasiKomponen(string $jenis): ?string
+    private function getAcademicCourses(
+        User $user,
+        ?int $semester = null
+    ) {
+        $query = MataKuliah::where('user_id', $user->id)
+            ->with([
+                'nilai' => function ($query) use ($user) {
+                    $query->where('user_id', $user->id);
+                },
+            ]);
 
-    {
-
-        $jenis = strtolower(trim($jenis));
-
-        $jenis = preg_replace('/\s+/', ' ', $jenis);
-
-        $komponen = [
-
-            'project_akhir' => [
-
-                'project akhir',
-
-                'projek akhir',
-
-                'project',
-
-                'proyek akhir',
-
-            ],
-
-            'tugas' => [
-
-                'tugas',
-
-                'assignment',
-
-            ],
-
-            'uts' => [
-
-                'uts',
-
-                'ujian tengah semester',
-
-            ],
-
-            'uas' => [
-
-                'uas',
-
-                'ujian akhir semester',
-
-            ],
-
-            'keaktifan' => [
-
-                'keaktifan',
-
-                'aktivitas',
-
-                'partisipasi',
-
-            ],
-
-            'quiz' => [
-
-                'quiz',
-
-                'kuis',
-
-            ],
-
-        ];
-
-        foreach ($komponen as $nama => $alias) {
-
-            if (in_array($jenis, $alias, true)) {
-
-                return $nama;
-
-            }
-
+        if ($semester !== null) {
+            $query->where('semester', $semester);
         }
 
-        return null;
+        return $query->orderBy('semester')
+            ->orderBy('nama')
+            ->get()
+            ->map(function ($mataKuliah) {
+                $komponen = [
+                    'Tugas' => [],
+                    'Kuis' => [],
+                    'UTS' => [],
+                    'UAS' => [],
+                ];
 
+                foreach ($mataKuliah->nilai as $nilai) {
+                    $jenis = strtoupper(
+                        trim($nilai->jenis_penilaian)
+                    );
+
+                    if (str_contains($jenis, 'TUGAS')) {
+                        $komponen['Tugas'][] = (float) $nilai->nilai;
+                    } elseif (str_contains($jenis, 'KUIS')) {
+                        $komponen['Kuis'][] = (float) $nilai->nilai;
+                    } elseif (str_contains($jenis, 'UTS')) {
+                        $komponen['UTS'][] = (float) $nilai->nilai;
+                    } elseif (str_contains($jenis, 'UAS')) {
+                        $komponen['UAS'][] = (float) $nilai->nilai;
+                    }
+                }
+
+                $rataKomponen = [];
+
+                foreach ($komponen as $nama => $daftarNilai) {
+                    $rataKomponen[$nama] = count($daftarNilai) > 0
+                        ? array_sum($daftarNilai) / count($daftarNilai)
+                        : null;
+                }
+
+                $lengkap = !in_array(null, $rataKomponen, true);
+
+                $nilaiAkhir = null;
+                $huruf = '-';
+                $mutu = null;
+
+                if ($lengkap) {
+                    $nilaiAkhir =
+                        ($rataKomponen['Tugas'] * 0.20) +
+                        ($rataKomponen['Kuis'] * 0.10) +
+                        ($rataKomponen['UTS'] * 0.30) +
+                        ($rataKomponen['UAS'] * 0.40);
+
+                    [$huruf, $mutu] = $this->convertGrade($nilaiAkhir);
+                }
+
+                return [
+                    'id' => $mataKuliah->id,
+                    'kode' => $mataKuliah->kode,
+                    'nama' => $mataKuliah->nama,
+                    'semester' => $mataKuliah->semester,
+                    'sks' => (int) $mataKuliah->sks,
+                    'komponen' => $rataKomponen,
+                    'lengkap' => $lengkap,
+                    'nilai_akhir' => $nilaiAkhir,
+                    'huruf' => $huruf,
+                    'mutu' => $mutu,
+                ];
+            });
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | BOBOT PENILAIAN
-
+    | KONVERSI NILAI MENJADI HURUF DAN MUTU
     |--------------------------------------------------------------------------
-
     */
 
-    private function bobotKomponen(): array
-
+    private function convertGrade(float $nilai): array
     {
-
-        return [
-
-            'project_akhir' => 0.50,
-
-            'tugas' => 0.20,
-
-            'uts' => 0.10,
-
-            'uas' => 0.10,
-
-            'keaktifan' => 0.05,
-
-            'quiz' => 0.05,
-
-        ];
-
-    }
-
-    /*
-
-    |--------------------------------------------------------------------------
-
-    | KONVERSI NILAI ANGKA KE HURUF
-
-    |--------------------------------------------------------------------------
-
-    */
-
-    private function konversiNilai(float $nilai): array
-
-    {
-
         if ($nilai >= 85) {
-
             return ['A', 4.00];
-
         }
 
         if ($nilai >= 80) {
-
             return ['AB', 3.50];
-
         }
 
         if ($nilai >= 75) {
-
             return ['B', 3.00];
-
         }
 
         if ($nilai >= 70) {
-
             return ['BC', 2.50];
-
         }
 
         if ($nilai >= 60) {
-
             return ['C', 2.00];
-
         }
 
         if ($nilai >= 50) {
-
             return ['D', 1.00];
-
         }
 
         return ['E', 0.00];
-
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | PERHITUNGAN NILAI AKHIR PER MATA KULIAH
-
+    | MENGHITUNG IPS DAN IPK
     |--------------------------------------------------------------------------
-
     */
 
-    private function dataAkademik(?int $semester = null): array
-
+    private function calculateGpa($courses): array
     {
-
-        $query = MataKuliah::with('nilai');
-
-        if ($semester !== null) {
-
-            $query->where('semester', $semester);
-
-        }
-
-        $mataKuliah = $query
-
-            ->orderBy('semester')
-
-            ->orderBy('nama')
-
-            ->get();
-
-        $bobotKomponen = $this->bobotKomponen();
-
-        $hasil = [];
-
-        foreach ($mataKuliah as $mk) {
-
-            $komponen = array_fill_keys(
-
-                array_keys($bobotKomponen),
-
-                []
-
-            );
-
-            foreach ($mk->nilai as $item) {
-
-                $namaKomponen = $this->normalisasiKomponen(
-
-                    $item->jenis_penilaian
-
-                );
-
-                if ($namaKomponen !== null) {
-
-                    $komponen[$namaKomponen][] = (float) $item->nilai;
-
-                }
-
-            }
-
-            // Menghitung rata-rata setiap komponen.
-
-            $rataKomponen = [];
-
-            foreach ($komponen as $nama => $daftarNilai) {
-
-                $rataKomponen[$nama] = count($daftarNilai) > 0
-
-                    ? array_sum($daftarNilai) / count($daftarNilai)
-
-                    : null;
-
-            }
-
-            // Hitung nilai akhir dari komponen yang tersedia saja.
-
-            // Bobot komponen yang tersedia dinormalisasi agar totalnya menjadi 100%.
-
-            $totalBobotTersedia = 0.0;
-
-            $totalNilaiTertimbang = 0.0;
-
-            foreach ($bobotKomponen as $nama => $persentase) {
-
-                if ($rataKomponen[$nama] !== null) {
-
-                    $totalNilaiTertimbang +=
-
-                        $rataKomponen[$nama] * $persentase;
-
-                    $totalBobotTersedia += $persentase;
-
-                }
-
-            }
-
-            // Minimal satu komponen nilai harus tersedia agar dapat dihitung.
-
-            $adaNilai = $totalBobotTersedia > 0;
-
-            $nilaiAkhir = null;
-
-            $huruf = '-';
-
-            $bobot = null;
-
-            if ($adaNilai) {
-
-                $nilaiAkhir = $totalNilaiTertimbang / $totalBobotTersedia;
-
-                [$huruf, $bobot] = $this->konversiNilai($nilaiAkhir);
-
-            }
-
-            $hasil[] = [
-
-                'id' => $mk->id,
-
-                'kode' => $mk->kode,
-
-                'nama' => $mk->nama,
-
-                'semester' => $mk->semester,
-
-                'sks' => (int) $mk->sks,
-
-                'komponen' => $rataKomponen,
-
-                'lengkap' => $adaNilai,
-
-                'nilai_akhir' => $nilaiAkhir,
-
-                'huruf' => $huruf,
-
-                'bobot' => $bobot,
-
-            ];
-
-        }
-
-        return $hasil;
-
-    }
-
-    /*
-
-    |--------------------------------------------------------------------------
-
-    | PERHITUNGAN IPS DAN IPK
-
-    |--------------------------------------------------------------------------
-
-    */
-
-    private function hitungIndeks(array $data): array
-
-    {
-
+        $totalMutu = 0;
         $totalSks = 0;
 
-        $totalMutu = 0;
-
-        $totalSksSemua = 0;
-
-        foreach ($data as $item) {
-
-            $totalSksSemua += $item['sks'];
-
-            if ($item['lengkap']) {
-
-                $totalSks += $item['sks'];
-
-                $totalMutu += $item['sks'] * $item['bobot'];
-
+        foreach ($courses as $course) {
+            if (!$course['lengkap']) {
+                continue;
             }
 
+            $totalMutu += $course['sks'] * $course['mutu'];
+            $totalSks += $course['sks'];
         }
+
+        $gpa = $totalSks > 0
+            ? $totalMutu / $totalSks
+            : null;
 
         return [
-
-            'ips' => $totalSks > 0
-
-                ? $totalMutu / $totalSks
-
-                : 0,
-
-            'sks_dihitung' => $totalSks,
-
-            'total_sks' => $totalSksSemua,
-
             'total_mutu' => $totalMutu,
-
+            'total_sks' => $totalSks,
+            'gpa' => $gpa,
         ];
-
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | DOWNLOAD KHS PDF
-
+    | FORMAT TEKS UNTUK FPDF
     |--------------------------------------------------------------------------
-
     */
 
-    public function downloadKhs($semester)
-
+    private function pdfText($text): string
     {
+        $text = (string) $text;
 
-        $semester = (int) $semester;
+        $converted = iconv(
+            'UTF-8',
+            'windows-1252//TRANSLIT',
+            $text
+        );
 
-        if ($semester < 1 || $semester > 20) {
+        return $converted !== false ? $converted : $text;
+    }
 
-            abort(404, 'Semester tidak valid.');
+    /*
+    |--------------------------------------------------------------------------
+    | MEMBUAT DOKUMEN PDF
+    |--------------------------------------------------------------------------
+    */
 
+    private function createAcademicPdf(
+        User $user,
+        $courses,
+        string $title,
+        ?int $semester = null
+    ) {
+        if (!class_exists(\FPDF::class)) {
+            abort(
+                500,
+                'Library FPDF belum tersedia. Jalankan composer require setasign/fpdf:^1.9.'
+            );
         }
 
-        $data = $this->dataAkademik($semester);
+        $pdf = new \FPDF('L', 'mm', 'A4');
 
-        if (count($data) === 0) {
-
-            return redirect()->route('nilai.index')
-
-                ->with(
-
-                    'error',
-
-                    'Tidak ada mata kuliah pada semester tersebut.'
-
-                );
-
-        }
-
-        $indeks = $this->hitungIndeks($data);
-
-        $pdf = new FPDF('L', 'mm', 'A4');
-
+        $pdf->SetMargins(10, 10, 10);
+        $pdf->SetAutoPageBreak(true, 12);
         $pdf->AddPage();
 
-        $pdf->SetAutoPageBreak(true, 15);
-
-        $this->headerPdf(
-
-            $pdf,
-
-            'KARTU HASIL STUDI',
-
-            'Semester ' . $semester
-
-        );
-
-        $this->tabelNilai($pdf, $data);
-
-        $pdf->Ln(5);
-
-        $pdf->SetFont('Arial', 'B', 11);
-
-        $pdf->Cell(0, 8, 'RINGKASAN HASIL STUDI', 0, 1);
-
-        $pdf->SetFont('Arial', '', 10);
-
+        $pdf->SetFont('Arial', 'B', 16);
         $pdf->Cell(
-
-            60,
-
-            8,
-
-            'Total SKS: ' . $indeks['total_sks'],
-
             0,
-
-            0
-
-        );
-
-        $pdf->Cell(
-
-            70,
-
-            8,
-
-            'SKS Dihitung: ' . $indeks['sks_dihitung'],
-
+            10,
+            $this->pdfText('STUDENT TRACK'),
             0,
-
-            0
-
-        );
-
-        $pdf->Cell(
-
-            60,
-
-            8,
-
-            'IPS: ' . number_format($indeks['ips'], 2),
-
-            0,
-
-            1
-
-        );
-
-        $pdf->Ln(5);
-
-        $pdf->SetFont('Arial', 'I', 8);
-
-        $pdf->MultiCell(
-
-            0,
-
-            5,
-
-            $this->pdfText(
-
-                'Catatan: Nilai akhir dihitung dari komponen yang tersedia; bobot komponen yang tersedia dinormalisasi menjadi 100%. Mata kuliah tanpa nilai tidak dihitung. Dokumen ini merupakan transkrip simulasi StudentTrack, bukan dokumen akademik resmi.'
-
-            )
-
-        );
-
-        return $this->kirimPdf(
-
-            $pdf,
-
-            'StudentTrack_KHS_Semester_' . $semester . '.pdf'
-
-        );
-
-    }
-
-    /*
-
-    |--------------------------------------------------------------------------
-
-    | DOWNLOAD TRANSKRIP PDF
-
-    |--------------------------------------------------------------------------
-
-    */
-
-    public function downloadTranskrip()
-
-    {
-
-        $data = $this->dataAkademik();
-
-        if (count($data) === 0) {
-
-            return redirect()->route('nilai.index')
-
-                ->with('error', 'Belum ada data mata kuliah.');
-
-        }
-
-        $indeks = $this->hitungIndeks($data);
-
-        $pdf = new FPDF('L', 'mm', 'A4');
-
-        $pdf->AddPage();
-
-        $pdf->SetAutoPageBreak(true, 15);
-
-        $this->headerPdf(
-
-            $pdf,
-
-            'TRANSKRIP NILAI AKADEMIK',
-
-            'Seluruh Semester'
-
-        );
-
-        $this->tabelNilai($pdf, $data);
-
-        $pdf->Ln(5);
-
-        $pdf->SetFont('Arial', 'B', 11);
-
-        $pdf->Cell(0, 8, 'RINGKASAN TRANSKRIP', 0, 1);
-
-        $pdf->SetFont('Arial', '', 10);
-
-        $pdf->Cell(
-
-            60,
-
-            8,
-
-            'Total SKS: ' . $indeks['total_sks'],
-
-            0,
-
-            0
-
-        );
-
-        $pdf->Cell(
-
-            70,
-
-            8,
-
-            'SKS Dihitung: ' . $indeks['sks_dihitung'],
-
-            0,
-
-            0
-
-        );
-
-        $pdf->Cell(
-
-            60,
-
-            8,
-
-            'IPK: ' . number_format($indeks['ips'], 2),
-
-            0,
-
-            1
-
-        );
-
-        $pdf->Ln(5);
-
-        $pdf->SetFont('Arial', 'I', 8);
-
-        $pdf->MultiCell(
-
-            0,
-
-            5,
-
-            $this->pdfText(
-
-                'Catatan: IPK dihitung dari mata kuliah yang memiliki minimal satu komponen nilai. Bobot komponen yang tersedia dinormalisasi menjadi 100%. Dokumen ini merupakan transkrip simulasi StudentTrack, bukan dokumen akademik resmi.'
-
-            )
-
-        );
-
-        return $this->kirimPdf(
-
-            $pdf,
-
-            'StudentTrack_Transkrip_Nilai.pdf'
-
-        );
-
-    }
-
-    /*
-
-    |--------------------------------------------------------------------------
-
-    | HEADER PDF
-
-    |--------------------------------------------------------------------------
-
-    */
-
-    private function headerPdf(
-
-        FPDF $pdf,
-
-        string $judul,
-
-        string $subjudul
-
-    ): void {
-
-        $logo = public_path('images/logo-ipb.png');
-
-        if (file_exists($logo)) {
-
-            $pdf->Image($logo, 12, 10, 22);
-
-        }
-
-        $pdf->SetFont('Arial', 'B', 18);
-
-        $pdf->SetTextColor(76, 61, 170);
-
-        $pdf->Cell(0, 10, 'STUDENT TRACK', 0, 1, 'C');
-
-        $pdf->SetFont('Arial', 'B', 14);
-
-        $pdf->SetTextColor(35, 39, 60);
-
-        $pdf->Cell(
-
-            0,
-
-            8,
-
-            $this->pdfText($judul),
-
-            0,
-
             1,
-
             'C'
-
         );
+
+        $pdf->SetFont('Arial', 'B', 13);
+        $pdf->Cell(
+            0,
+            8,
+            $this->pdfText($title),
+            0,
+            1,
+            'C'
+        );
+
+        $pdf->Ln(3);
 
         $pdf->SetFont('Arial', '', 10);
 
-        $pdf->SetTextColor(100, 100, 100);
-
         $pdf->Cell(
-
-            0,
-
+            35,
             7,
-
-            $this->pdfText($subjudul),
-
+            $this->pdfText('Nama Mahasiswa'),
             0,
+            0
+        );
 
-            1,
+        $pdf->Cell(
+            0,
+            7,
+            ': ' . $this->pdfText($user->name),
+            0,
+            1
+        );
 
-            'C'
+        $pdf->Cell(
+            35,
+            7,
+            $this->pdfText('Email'),
+            0,
+            0
+        );
 
+        $pdf->Cell(
+            0,
+            7,
+            ': ' . $this->pdfText($user->email),
+            0,
+            1
+        );
+
+        if ($semester !== null) {
+            $pdf->Cell(
+                35,
+                7,
+                $this->pdfText('Semester'),
+                0,
+                0
+            );
+
+            $pdf->Cell(
+                0,
+                7,
+                ': ' . $semester,
+                0,
+                1
+            );
+        }
+
+        $pdf->Cell(
+            35,
+            7,
+            $this->pdfText('Tanggal Cetak'),
+            0,
+            0
+        );
+
+        $pdf->Cell(
+            0,
+            7,
+            ': ' . now()->format('d-m-Y H:i'),
+            0,
+            1
         );
 
         $pdf->Ln(5);
 
-        $pdf->SetDrawColor(100, 90, 190);
+        // Header tabel.
+        $pdf->SetFont('Arial', 'B', 8);
 
-        $pdf->Line(10, $pdf->GetY(), 287, $pdf->GetY());
-
-        $pdf->Ln(5);
-
-        $pdf->SetTextColor(40, 40, 40);
-
-    }
-
-    /*
-
-    |--------------------------------------------------------------------------
-
-    | TABEL NILAI PDF
-
-    |--------------------------------------------------------------------------
-
-    */
-
-    private function tabelNilai(FPDF $pdf, array $data): void
-
-    {
-
-        $lebar = [
-
-            10, 12, 42, 9,
-
-            17, 14, 12, 12, 16, 16,
-
-            17, 13, 13, 22
-
+        $columns = [
+            ['Kode', 22],
+            ['Mata Kuliah', 55],
+            ['Semester', 18],
+            ['SKS', 12],
+            ['Tugas', 20],
+            ['Kuis', 20],
+            ['UTS', 20],
+            ['UAS', 20],
+            ['Akhir', 20],
+            ['Huruf', 18],
+            ['Status', 35],
         ];
 
-        $header = [
-
-            'No',
-
-            'Sem',
-
-            'Mata Kuliah',
-
-            'SKS',
-
-            'Project Akhir',
-
-            'Tugas',
-
-            'UTS',
-
-            'UAS',
-
-            'Keaktifan',
-
-            'Quiz',
-
-            'Nilai Akhir',
-
-            'Huruf',
-
-            'Bobot',
-
-            'Status'
-
-        ];
-
-        $gambarHeader = function () use ($pdf, $header, $lebar) {
-
-            $pdf->SetFont('Arial', 'B', 7);
-
-            $pdf->SetFillColor(235, 232, 250);
-
-            foreach ($header as $i => $judul) {
-
-                $pdf->Cell(
-
-                    $lebar[$i],
-
-                    10,
-
-                    $judul,
-
-                    1,
-
-                    0,
-
-                    'C',
-
-                    true
-
-                );
-
-            }
-
-            $pdf->Ln();
-
-            $pdf->SetFont('Arial', '', 7);
-
-        };
-
-        $gambarHeader();
-
-        foreach ($data as $index => $item) {
-
-            if ($pdf->GetY() > 175) {
-
-                $pdf->AddPage();
-
-                $this->headerPdf(
-
-                    $pdf,
-
-                    'LANJUTAN TRANSKRIP NILAI',
-
-                    'StudentTrack'
-
-                );
-
-                $gambarHeader();
-
-            }
-
-            $komponen = $item['komponen'];
-
-            $baris = [
-
-                $index + 1,
-
-                $item['semester'],
-
-                $this->pdfText($item['nama']),
-
-                $item['sks'],
-
-                $this->formatAngka(
-
-                    $komponen['project_akhir']
-
-                ),
-
-                $this->formatAngka(
-
-                    $komponen['tugas']
-
-                ),
-
-                $this->formatAngka(
-
-                    $komponen['uts']
-
-                ),
-
-                $this->formatAngka(
-
-                    $komponen['uas']
-
-                ),
-
-                $this->formatAngka(
-
-                    $komponen['keaktifan']
-
-                ),
-
-                $this->formatAngka(
-
-                    $komponen['quiz']
-
-                ),
-
-                $item['nilai_akhir'] !== null
-
-                    ? number_format($item['nilai_akhir'], 2)
-
-                    : '-',
-
-                $item['huruf'],
-
-                $item['bobot'] !== null
-
-                    ? number_format($item['bobot'], 2)
-
-                    : '-',
-
-                $item['lengkap']
-
-                    ? 'Lengkap'
-
-                    : 'Belum lengkap',
-
+        foreach ($columns as [$label, $width]) {
+            $pdf->Cell(
+                $width,
+                9,
+                $this->pdfText($label),
+                1,
+                0,
+                'C'
+            );
+        }
+
+        $pdf->Ln();
+
+        $pdf->SetFont('Arial', '', 8);
+
+        foreach ($courses as $course) {
+            $status = $course['lengkap']
+                ? 'Lengkap'
+                : 'Belum lengkap';
+
+            $values = [
+                [$course['kode'], 22],
+                [$course['nama'], 55],
+                [$course['semester'], 18],
+                [$course['sks'], 12],
+                [
+                    $course['komponen']['Tugas'] !== null
+                        ? number_format($course['komponen']['Tugas'], 2)
+                        : '-',
+                    20,
+                ],
+                [
+                    $course['komponen']['Kuis'] !== null
+                        ? number_format($course['komponen']['Kuis'], 2)
+                        : '-',
+                    20,
+                ],
+                [
+                    $course['komponen']['UTS'] !== null
+                        ? number_format($course['komponen']['UTS'], 2)
+                        : '-',
+                    20,
+                ],
+                [
+                    $course['komponen']['UAS'] !== null
+                        ? number_format($course['komponen']['UAS'], 2)
+                        : '-',
+                    20,
+                ],
+                [
+                    $course['nilai_akhir'] !== null
+                        ? number_format($course['nilai_akhir'], 2)
+                        : '-',
+                    20,
+                ],
+                [$course['huruf'], 18],
+                [$status, 35],
             ];
 
-            foreach ($baris as $i => $nilai) {
-
+            foreach ($values as [$value, $width]) {
                 $pdf->Cell(
-
-                    $lebar[$i],
-
-                    9,
-
-                    (string) $nilai,
-
+                    $width,
+                    8,
+                    $this->pdfText($value),
                     1,
-
                     0,
-
-                    $i === 2 ? 'L' : 'C'
-
+                    'C'
                 );
-
             }
 
             $pdf->Ln();
-
         }
 
+        $statistik = $this->calculateGpa($courses);
+
+        $pdf->Ln(5);
+        $pdf->SetFont('Arial', 'B', 10);
+
+        $pdf->Cell(
+            0,
+            8,
+            $this->pdfText('RINGKASAN AKADEMIK'),
+            0,
+            1
+        );
+
+        $pdf->SetFont('Arial', '', 10);
+
+        $pdf->Cell(
+            45,
+            8,
+            $this->pdfText('Total SKS Dihitung'),
+            0,
+            0
+        );
+
+        $pdf->Cell(
+            0,
+            8,
+            ': ' . $statistik['total_sks'] . ' SKS',
+            0,
+            1
+        );
+
+        $pdf->Cell(
+            45,
+            8,
+            $this->pdfText(
+                $title === 'KARTU HASIL STUDI' ? 'IPS' : 'IPK'
+            ),
+            0,
+            0
+        );
+
+        $pdf->Cell(
+            0,
+            8,
+            ': ' . (
+                $statistik['gpa'] !== null
+                    ? number_format($statistik['gpa'], 2)
+                    : 'Belum tersedia'
+            ),
+            0,
+            1
+        );
+
+        $pdf->Ln(5);
+
+        $pdf->SetFont('Arial', 'I', 8);
+
+        $pdf->MultiCell(
+            0,
+            5,
+            $this->pdfText(
+                'Catatan: Nilai akhir dihitung dari Tugas 20%, Kuis 10%, UTS 30%, dan UAS 40%. Mata kuliah yang belum memiliki seluruh komponen penilaian tidak dimasukkan dalam perhitungan IPS/IPK. Konversi nilai merupakan skema simulasi StudentTrack, bukan ketentuan resmi IPB.'
+            )
+        );
+
+        return $pdf;
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | FORMAT ANGKA
-
+    | DOWNLOAD KHS PDF
     |--------------------------------------------------------------------------
-
     */
 
-    private function formatAngka(?float $nilai): string
-
+    public function downloadKhs(Request $request)
     {
+        $user = $this->getReportUser($request);
 
-        return $nilai !== null
+        // Semester diambil dari semester mata kuliah.
+        $semester = $request->filled('semester')
+            ? (int) $request->semester
+            : null;
 
-            ? number_format($nilai, 2)
-
-            : '-';
-
-    }
-
-    /*
-
-    |--------------------------------------------------------------------------
-
-    | KONVERSI TEKS UNTUK FPDF
-
-    |--------------------------------------------------------------------------
-
-    */
-
-    private function pdfText(string $text): string
-
-    {
-
-        // FPDF core fonts use a single-byte encoding. Avoid iconv TRANSLIT
-
-        // because some hosting environments disable that conversion mode.
-
-        if (function_exists('mb_convert_encoding')) {
-
-            return mb_convert_encoding($text, 'ISO-8859-1', 'UTF-8');
-
+        if ($semester === null) {
+            $semester = MataKuliah::where('user_id', $user->id)
+                ->max('semester');
         }
 
-        // Fallback when mbstring is unavailable.
+        if ($semester === null) {
+            return back()->withErrors([
+                'semester' => 'Mahasiswa belum memiliki data mata kuliah.',
+            ]);
+        }
 
-        $converted = @iconv('UTF-8', 'ISO-8859-1//IGNORE', $text);
+        $courses = $this->getAcademicCourses(
+            $user,
+            $semester
+        );
 
-        return $converted !== false ? $converted : '';
+        if ($courses->isEmpty()) {
+            return back()->withErrors([
+                'semester' => 'Tidak ada data mata kuliah pada semester tersebut.',
+            ]);
+        }
 
+        $pdf = $this->createAcademicPdf(
+            $user,
+            $courses,
+            'KARTU HASIL STUDI',
+            $semester
+        );
+
+        $filename = 'KHS_' .
+            preg_replace('/[^A-Za-z0-9_-]/', '_', $user->name) .
+            '_Semester_' . $semester . '.pdf';
+
+        return response(
+            $pdf->Output('S'),
+            200,
+            [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' =>
+                    'attachment; filename="' . $filename . '"',
+            ]
+        );
     }
 
     /*
-
     |--------------------------------------------------------------------------
-
-    | MENGIRIM FILE PDF
-
+    | DOWNLOAD TRANSKRIP PDF
     |--------------------------------------------------------------------------
-
     */
 
-    private function kirimPdf(FPDF $pdf, string $filename)
-
+    public function downloadTranskrip(Request $request)
     {
+        $user = $this->getReportUser($request);
 
-        $content = $pdf->Output('S');
+        $courses = $this->getAcademicCourses($user);
 
-        return response($content, 200, [
+        if ($courses->isEmpty()) {
+            return back()->withErrors([
+                'transkrip' => 'Belum ada data mata kuliah untuk dibuat menjadi transkrip.',
+            ]);
+        }
 
-            'Content-Type' => 'application/pdf',
+        $pdf = $this->createAcademicPdf(
+            $user,
+            $courses,
+            'TRANSKRIP AKADEMIK'
+        );
 
-            'Content-Disposition' =>
+        $filename = 'Transkrip_' .
+            preg_replace('/[^A-Za-z0-9_-]/', '_', $user->name) .
+            '.pdf';
 
-                'attachment; filename="' . $filename . '"',
-
-        ]);
-
+        return response(
+            $pdf->Output('S'),
+            200,
+            [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' =>
+                    'attachment; filename="' . $filename . '"',
+            ]
+        );
     }
-
 }
