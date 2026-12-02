@@ -9,9 +9,6 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Validator;
 use PhpOffice\PhpSpreadsheet\IOFactory;
-use PhpOffice\PhpSpreadsheet\Shared\File;
-use PhpOffice\PhpSpreadsheet\Spreadsheet;
-use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 class NilaiController extends Controller
 {
@@ -295,7 +292,7 @@ class NilaiController extends Controller
 
     /*
     |--------------------------------------------------------------------------
-    | EXPORT EXCEL
+    | EXPORT CSV (KOMPATIBEL EXCEL & WASMER EDGE)
     |--------------------------------------------------------------------------
     */
 
@@ -311,17 +308,18 @@ class NilaiController extends Controller
 
         $data = $query->orderBy('created_at', 'desc')->get();
 
-        // Arahkan folder sementara PhpSpreadsheet ke storage agar writable di Wasmer Edge
-        $tempDir = storage_path('framework/cache');
-        if (!is_dir($tempDir)) {
-            mkdir($tempDir, 0775, true);
-        }
-        putenv('TMPDIR=' . $tempDir);
-        File::setUseUploadTempDirectory(false);
+        $filename = 'StudentTrack_Nilai_' .
+            now()->format('Ymd_His') . '.csv';
 
-        $spreadsheet = new Spreadsheet();
-        $sheet = $spreadsheet->getActiveSheet();
-        $sheet->setTitle('Data Nilai');
+        if (ob_get_length()) {
+            ob_end_clean();
+        }
+
+        ob_start();
+        $handle = fopen('php://output', 'w');
+
+        // BOM UTF-8 agar Microsoft Excel membaca kolom dan karakter dengan rapi.
+        fprintf($handle, chr(0xEF) . chr(0xBB) . chr(0xBF));
 
         $headers = [
             'Kode MK',
@@ -335,9 +333,7 @@ class NilaiController extends Controller
             $headers[] = 'Nama Mahasiswa';
         }
 
-        $sheet->fromArray([$headers], null, 'A1');
-
-        $row = 2;
+        fputcsv($handle, $headers);
 
         foreach ($data as $item) {
             $baris = [
@@ -352,49 +348,14 @@ class NilaiController extends Controller
                 $baris[] = $item->user->name ?? 'Tidak diketahui';
             }
 
-            $sheet->fromArray([$baris], null, 'A' . $row);
-
-            $row++;
+            fputcsv($handle, $baris);
         }
 
-        $lastColumn = $user->isAdmin() ? 'F' : 'E';
-
-        $sheet->getStyle('A1:' . $lastColumn . '1')
-            ->getFont()
-            ->setBold(true);
-
-        foreach (range('A', $lastColumn) as $column) {
-            $sheet->getColumnDimension($column)->setAutoSize(true);
-        }
-
-        $info = $spreadsheet->createSheet();
-        $info->setTitle('Informasi Export');
-
-        $info->setCellValue('A1', 'Waktu Export');
-        $info->setCellValue('B1', now()->format('d-m-Y H:i:s'));
-
-        $info->setCellValue('A2', 'Total Data');
-        $info->setCellValue('B2', $data->count());
-
-        $info->setCellValue('A3', 'Pemilik Export');
-        $info->setCellValue('B3', $user->name);
-
-        $filename = 'StudentTrack_Nilai_' .
-            now()->format('Ymd_His') . '.xlsx';
-
-        $writer = new Xlsx($spreadsheet);
-        $writer->setUseDiskCaching(false);
-
-        if (ob_get_length()) {
-            ob_end_clean();
-        }
-
-        ob_start();
-        $writer->save('php://output');
+        fclose($handle);
         $content = ob_get_clean();
 
         return response($content, 200, [
-            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Type' => 'text/csv; charset=UTF-8',
             'Content-Disposition' => 'attachment; filename="' . $filename . '"',
             'Content-Length' => strlen($content),
             'Cache-Control' => 'max-age=0',
@@ -403,7 +364,7 @@ class NilaiController extends Controller
 
     /*
     |--------------------------------------------------------------------------
-    | IMPORT EXCEL
+    | IMPORT EXCEL / CSV
     |--------------------------------------------------------------------------
     */
 
