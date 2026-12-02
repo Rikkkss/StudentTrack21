@@ -292,7 +292,7 @@ class NilaiController extends Controller
 
     /*
     |--------------------------------------------------------------------------
-    | EXPORT CSV (TANPA OB_START / CONTENT-LENGTH MANUAL UNTUK WASMER EDGE)
+    | EXPORT CSV (KOMPATIBEL EXCEL & WASMER EDGE)
     |--------------------------------------------------------------------------
     */
 
@@ -635,7 +635,7 @@ class NilaiController extends Controller
 
     /*
     |--------------------------------------------------------------------------
-    | FORMAT TEKS UNTUK FPDF
+    | FORMAT TEKS UNTUK FPDF (AMAN TANPA EXT-ICONV DI WASMER EDGE)
     |--------------------------------------------------------------------------
     */
 
@@ -643,13 +643,19 @@ class NilaiController extends Controller
     {
         $text = (string) $text;
 
-        $converted = iconv(
-            'UTF-8',
-            'windows-1252//TRANSLIT',
-            $text
-        );
+        if (function_exists('iconv')) {
+            $converted = @iconv(
+                'UTF-8',
+                'windows-1252//TRANSLIT',
+                $text
+            );
 
-        return $converted !== false ? $converted : $text;
+            if ($converted !== false) {
+                return $converted;
+            }
+        }
+
+        return preg_replace('/[^\x20-\x7E]/', '', $text) ?? $text;
     }
 
     /*
@@ -975,15 +981,9 @@ class NilaiController extends Controller
             preg_replace('/[^A-Za-z0-9_-]/', '_', $user->name) .
             '_Semester_' . $semester . '.pdf';
 
-        return response(
-            $pdf->Output('S'),
-            200,
-            [
-                'Content-Type' => 'application/pdf',
-                'Content-Disposition' =>
-                    'attachment; filename="' . $filename . '"',
-            ]
-        );
+        return response($pdf->Output('S'), 200)
+            ->header('Content-Type', 'application/pdf')
+            ->header('Content-Disposition', 'attachment; filename="' . $filename . '"');
     }
 
     /*
@@ -1014,14 +1014,8 @@ class NilaiController extends Controller
             preg_replace('/[^A-Za-z0-9_-]/', '_', $user->name) .
             '.pdf';
 
-        return response(
-            $pdf->Output('S'),
-            200,
-            [
-                'Content-Type' => 'application/pdf',
-                'Content-Disposition' =>
-                    'attachment; filename="' . $filename . '"',
-            ]
-        );
+        return response($pdf->Output('S'), 200)
+            ->header('Content-Type', 'application/pdf')
+            ->header('Content-Disposition', 'attachment; filename="' . $filename . '"');
     }
 }
