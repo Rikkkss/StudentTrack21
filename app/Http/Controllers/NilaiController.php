@@ -16,9 +16,7 @@ use Illuminate\Support\Facades\Validator;
 
 use PhpOffice\PhpSpreadsheet\IOFactory;
 
-use PhpOffice\PhpSpreadsheet\Spreadsheet;
 
-use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 use FPDF;
 
@@ -353,110 +351,28 @@ class NilaiController extends Controller
 
 
     public function export()
-
     {
-
         $data = Nilai::with('mataKuliah')
-
             ->orderBy('created_at', 'desc')
-
             ->get();
 
+        $hasil = $data->map(function ($item) {
+            return [
+                'kode_mk' => $item->mataKuliah->kode ?? '-',
+                'mata_kuliah' => $item->mataKuliah->nama ?? '-',
+                'jenis_penilaian' => $item->jenis_penilaian,
+                'nilai' => (float) $item->nilai,
+                'keterangan' => $item->keterangan ?? '',
+            ];
+        });
 
-
-        $spreadsheet = new Spreadsheet();
-
-        $sheet = $spreadsheet->getActiveSheet();
-
-        $sheet->setTitle('Data Nilai');
-
-
-
-        $sheet->fromArray([
-
-            ['Kode MK', 'Mata Kuliah', 'Jenis Penilaian', 'Nilai', 'Keterangan']
-
-        ], null, 'A1');
-
-
-
-        $row = 2;
-
-
-
-        foreach ($data as $item) {
-
-            $sheet->fromArray([[
-
-                $item->mataKuliah->kode ?? '-',
-
-                $item->mataKuliah->nama ?? '-',
-
-                $item->jenis_penilaian,
-
-                (float) $item->nilai,
-
-                $item->keterangan,
-
-            ]], null, 'A' . $row);
-
-
-
-            $row++;
-
-        }
-
-
-
-        $sheet->getStyle('A1:E1')->getFont()->setBold(true);
-
-
-
-        foreach (range('A', 'E') as $column) {
-
-            $sheet->getColumnDimension($column)->setAutoSize(true);
-
-        }
-
-
-
-        $info = $spreadsheet->createSheet();
-
-        $info->setTitle('Informasi Export');
-
-        $info->setCellValue('A1', 'Waktu Export');
-
-        $info->setCellValue('B1', now()->format('d-m-Y H:i:s'));
-
-        $info->setCellValue('A2', 'Total Data');
-
-        $info->setCellValue('B2', $data->count());
-
-
-
-        $filename = 'StudentTrack_Nilai_' . now()->format('Ymd_His') . '.xlsx';
-
-
-
-        $writer = new Xlsx($spreadsheet);
-
-
-
-        return response()->streamDownload(function () use ($writer) {
-
-            $writer->save('php://output');
-
-        }, $filename, [
-
-            'Content-Type' =>
-
-                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-
+        return response()->json([
+            'success' => true,
+            'data' => $hasil,
+            'waktu_export' => now()->format('d-m-Y H:i:s'),
+            'total_data' => $hasil->count(),
         ]);
-
     }
-
-
 
     /*
 

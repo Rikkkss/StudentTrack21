@@ -106,10 +106,14 @@
                 </div>
             </div>
 
-            <a href="{{ route('nilai.export') }}" class="grade-export-button">
+            <button
+                type="button"
+                id="btnExportExcel"
+                data-url="{{ route('nilai.export') }}"
+                class="grade-export-button">
                 <i class="bi bi-download"></i>
                 Export Excel
-            </a>
+            </button>
         </div>
 
         <div class="grade-excel-divider"></div>
@@ -1055,3 +1059,204 @@
     }
 </style>
 @endpush
+
+
+{{-- EXCELJS UNTUK EXPORT EXCEL --}}
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const tombolExport = document.getElementById('btnExportExcel');
+
+    if (!tombolExport) {
+        return;
+    }
+
+    tombolExport.addEventListener('click', async function () {
+        const teksAwal = tombolExport.innerHTML;
+
+        try {
+            tombolExport.disabled = true;
+            tombolExport.innerHTML = '<i class="bi bi-hourglass-split"></i> Memproses...';
+
+            const response = await fetch(tombolExport.dataset.url, {
+                method: 'GET',
+                headers: {
+                    'Accept': 'application/json'
+                },
+                credentials: 'same-origin'
+            });
+
+            if (!response.ok) {
+                throw new Error('Gagal mengambil data nilai. Status: ' + response.status);
+            }
+
+            const result = await response.json();
+
+            if (!result.success || !Array.isArray(result.data)) {
+                throw new Error('Format data dari server tidak sesuai.');
+            }
+
+            if (typeof ExcelJS === 'undefined') {
+                throw new Error('Library ExcelJS gagal dimuat. Periksa koneksi internet.');
+            }
+
+            const workbook = new ExcelJS.Workbook();
+            workbook.creator = 'StudentTrack';
+            workbook.created = new Date();
+
+            const worksheet = workbook.addWorksheet('Data Nilai');
+
+            worksheet.mergeCells('A1:E1');
+            worksheet.getCell('A1').value = 'DATA NILAI STUDENTTRACK';
+            worksheet.getCell('A1').font = {
+                bold: true,
+                size: 16
+            };
+            worksheet.getCell('A1').alignment = {
+                horizontal: 'center',
+                vertical: 'middle'
+            };
+            worksheet.getRow(1).height = 28;
+
+            worksheet.mergeCells('A2:E2');
+            worksheet.getCell('A2').value =
+                'Waktu Export: ' + result.waktu_export;
+
+            worksheet.getCell('A2').alignment = {
+                horizontal: 'center'
+            };
+
+            worksheet.addRow([]);
+            worksheet.addRow([
+                'Kode MK',
+                'Mata Kuliah',
+                'Jenis Penilaian',
+                'Nilai',
+                'Keterangan'
+            ]);
+
+            const header = worksheet.getRow(4);
+            header.font = {
+                bold: true,
+                color: { argb: 'FFFFFFFF' }
+            };
+            header.fill = {
+                type: 'pattern',
+                pattern: 'solid',
+                fgColor: { argb: 'FF198754' }
+            };
+            header.alignment = {
+                horizontal: 'center',
+                vertical: 'middle'
+            };
+            header.height = 22;
+
+            result.data.forEach(function (item) {
+                worksheet.addRow([
+                    item.kode_mk ?? '-',
+                    item.mata_kuliah ?? '-',
+                    item.jenis_penilaian ?? '-',
+                    Number(item.nilai ?? 0),
+                    item.keterangan ?? ''
+                ]);
+            });
+
+            worksheet.columns = [
+                { key: 'kode_mk', width: 15 },
+                { key: 'mata_kuliah', width: 32 },
+                { key: 'jenis_penilaian', width: 23 },
+                { key: 'nilai', width: 12 },
+                { key: 'keterangan', width: 38 }
+            ];
+
+            worksheet.views = [
+                { state: 'frozen', ySplit: 4 }
+            ];
+
+            worksheet.autoFilter = {
+                from: 'A4',
+                to: 'E4'
+            };
+
+            worksheet.eachRow(function (row, rowNumber) {
+                row.eachCell(function (cell) {
+                    cell.border = {
+                        top: { style: 'thin', color: { argb: 'FFD9DEE7' } },
+                        left: { style: 'thin', color: { argb: 'FFD9DEE7' } },
+                        bottom: { style: 'thin', color: { argb: 'FFD9DEE7' } },
+                        right: { style: 'thin', color: { argb: 'FFD9DEE7' } }
+                    };
+
+                    if (rowNumber > 4) {
+                        cell.alignment = {
+                            vertical: 'middle'
+                        };
+                    }
+                });
+            });
+
+            const info = workbook.addWorksheet('Informasi Export');
+            info.addRows([
+                ['Informasi', 'Keterangan'],
+                ['Waktu Export', result.waktu_export],
+                ['Total Data', result.total_data ?? result.data.length],
+                ['Aplikasi', 'StudentTrack']
+            ]);
+
+            info.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+            info.getRow(1).fill = {
+                type: 'pattern',
+                pattern: 'solid',
+                fgColor: { argb: 'FF198754' }
+            };
+            info.columns = [
+                { width: 25 },
+                { width: 38 }
+            ];
+
+            info.eachRow(function (row) {
+                row.eachCell(function (cell) {
+                    cell.border = {
+                        top: { style: 'thin' },
+                        left: { style: 'thin' },
+                        bottom: { style: 'thin' },
+                        right: { style: 'thin' }
+                    };
+                });
+            });
+
+            const buffer = await workbook.xlsx.writeBuffer();
+            const blob = new Blob([buffer], {
+                type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            });
+
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+
+            const waktuNamaFile = new Date()
+                .toISOString()
+                .replace(/[-:T.Z]/g, '')
+                .slice(0, 14);
+
+            link.href = url;
+            link.download = 'StudentTrack_Nilai_' + waktuNamaFile + '.xlsx';
+
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+
+            setTimeout(function () {
+                URL.revokeObjectURL(url);
+            }, 1000);
+
+        } catch (error) {
+            console.error('Export Excel gagal:', error);
+            alert(error.message || 'Terjadi kesalahan saat export Excel.');
+        } finally {
+            tombolExport.disabled = false;
+            tombolExport.innerHTML = teksAwal;
+        }
+    });
+});
+</script>
