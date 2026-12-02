@@ -453,7 +453,7 @@ class NilaiController extends Controller
 
     /*
     |--------------------------------------------------------------------------
-    | MEMILIH MAHASISWA UNTUK LAPORAN
+    | MEMILIH MAHASISWA UNTUK LAPORAN (ADMIN & MAHASISWA)
     |--------------------------------------------------------------------------
     */
 
@@ -461,22 +461,42 @@ class NilaiController extends Controller
     {
         $user = auth()->user();
 
-        // Admin wajib memilih mahasiswa untuk laporan individual.
         if ($user->isAdmin()) {
-            $request->validate([
-                'user_id' => [
-                    'required',
-                    'integer',
-                    Rule::exists('users', 'id')
-                        ->where('role', 'mahasiswa'),
-                ],
-            ]);
+            // Jika admin memilih user_id spesifik via dropdown/query.
+            if ($request->filled('user_id')) {
+                $request->validate([
+                    'user_id' => [
+                        'integer',
+                        Rule::exists('users', 'id')
+                            ->where('role', 'mahasiswa'),
+                    ],
+                ]);
 
-            return User::where('role', 'mahasiswa')
-                ->findOrFail($request->user_id);
+                return User::where('role', 'mahasiswa')
+                    ->findOrFail($request->user_id);
+            }
+
+            // Jika admin langsung mengklik tombol cetak tanpa memilih mahasiswa,
+            // ambil mahasiswa pertama yang memiliki data mata kuliah.
+            $mahasiswaDenganMk = User::where('role', 'mahasiswa')
+                ->whereIn('id', MataKuliah::select('user_id'))
+                ->orderBy('name')
+                ->first();
+
+            if ($mahasiswaDenganMk) {
+                return $mahasiswaDenganMk;
+            }
+
+            // Fallback ke mahasiswa pertama jika belum ada yang punya mata kuliah.
+            $mahasiswaPertama = User::where('role', 'mahasiswa')
+                ->orderBy('name')
+                ->first();
+
+            if ($mahasiswaPertama) {
+                return $mahasiswaPertama;
+            }
         }
 
-        // Mahasiswa hanya dapat mencetak laporan sendiri.
         return $user;
     }
 
@@ -940,14 +960,14 @@ class NilaiController extends Controller
     |--------------------------------------------------------------------------
     */
 
-    public function downloadKhs(Request $request)
+    public function downloadKhs(Request $request, ?int $semester = null)
     {
         $user = $this->getReportUser($request);
 
-        // Semester diambil dari semester mata kuliah.
-        $semester = $request->filled('semester')
-            ? (int) $request->semester
-            : null;
+        // Prioritaskan parameter route {semester}, lalu query string ?semester=.
+        if ($semester === null && $request->filled('semester')) {
+            $semester = (int) $request->semester;
+        }
 
         if ($semester === null) {
             $semester = MataKuliah::where('user_id', $user->id)
@@ -964,6 +984,18 @@ class NilaiController extends Controller
             $user,
             $semester
         );
+
+        // Jika semester pada parameter URL tidak punya mata kuliah untuk mahasiswa terpilih,
+        // fallback ke semester terbaru yang dimiliki mahasiswa tersebut.
+        if ($courses->isEmpty()) {
+            $semesterTerbaru = MataKuliah::where('user_id', $user->id)
+                ->max('semester');
+
+            if ($semesterTerbaru !== null) {
+                $semester = (int) $semesterTerbaru;
+                $courses = $this->getAcademicCourses($user, $semester);
+            }
+        }
 
         if ($courses->isEmpty()) {
             return back()->withErrors([
