@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Validator;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Shared\File;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
@@ -310,12 +311,25 @@ class NilaiController extends Controller
 
         $data = $query->orderBy('created_at', 'desc')->get();
 
+        // Arahkan folder sementara PhpSpreadsheet ke storage agar writable di Wasmer Edge
+        $tempDir = storage_path('framework/cache');
+        if (!is_dir($tempDir)) {
+            mkdir($tempDir, 0775, true);
+        }
+        putenv('TMPDIR=' . $tempDir);
+        File::setUseUploadTempDirectory(false);
+
         $spreadsheet = new Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
         $sheet->setTitle('Data Nilai');
 
-        $headers = ['Kode MK', 'Mata Kuliah', 'Jenis Penilaian',
-            'Nilai', 'Keterangan'];
+        $headers = [
+            'Kode MK',
+            'Mata Kuliah',
+            'Jenis Penilaian',
+            'Nilai',
+            'Keterangan',
+        ];
 
         if ($user->isAdmin()) {
             $headers[] = 'Nama Mahasiswa';
@@ -369,17 +383,22 @@ class NilaiController extends Controller
             now()->format('Ymd_His') . '.xlsx';
 
         $writer = new Xlsx($spreadsheet);
+        $writer->setUseDiskCaching(false);
 
-        return response()->streamDownload(
-            function () use ($writer) {
-                $writer->save('php://output');
-            },
-            $filename,
-            [
-                'Content-Type' =>
-                    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            ]
-        );
+        if (ob_get_length()) {
+            ob_end_clean();
+        }
+
+        ob_start();
+        $writer->save('php://output');
+        $content = ob_get_clean();
+
+        return response($content, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+            'Content-Length' => strlen($content),
+            'Cache-Control' => 'max-age=0',
+        ]);
     }
 
     /*
